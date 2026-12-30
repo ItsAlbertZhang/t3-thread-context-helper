@@ -125,6 +125,7 @@ export class Tree {
   log?: string;
   identities?: string;
   private cached?: Row[];
+  private representatives?: ReadonlyMap<string, string>;
   private nextWake = Infinity;
   private version = 0;
   get revision() {
@@ -144,22 +145,29 @@ export class Tree {
     this.identities = s.projectIdentities;
     this.threads.clear();
     this.versions.clear();
+    this.representatives = undefined;
     this.projects = new Map(s.projects.map((p) => [p.id, p.title]));
     this.merge(s);
     this.changed();
   }
-  private put(row: Shell, seq: number) {
-    if ((this.versions.get(row.id) ?? -1) > seq) return;
-    const previous = this.threads.get(row.id);
-    this.versions.set(row.id, seq);
+  private put(id: string, seq: number, row?: Shell) {
+    if ((this.versions.get(id) ?? -1) > seq) return;
+    const previous = this.threads.get(id);
+    this.versions.set(id, seq);
+    if (row?.deletedAt || row?.archivedAt) row = undefined;
     if (previous && JSON.stringify(previous) === JSON.stringify(row)) return;
-    if (row.deletedAt || row.archivedAt) this.threads.delete(row.id);
-    else this.threads.set(row.id, row);
+    // Descendant and status updates usually leave the set of family entries intact.
+    const before =
+      previous && entry(previous) ? previous.lineage.rootThreadId : undefined;
+    const after = row && entry(row) ? row.lineage.rootThreadId : undefined;
+    if (before !== after) this.representatives = undefined;
+    if (row) this.threads.set(id, row);
+    else this.threads.delete(id);
     this.changed();
   }
   merge(data: unknown) {
     const s = family.parse(data);
-    for (const r of s.threads) this.put(r, s.snapshotSequence);
+    for (const r of s.threads) this.put(r.id, s.snapshotSequence, r);
   }
   apply(raw: unknown) {
     const f = frame.parse(raw);
@@ -196,26 +204,27 @@ export class Tree {
       if (!id) throw new Error("resync");
       if ((this.versions.get(id) ?? -1) <= seq) {
         if (f.location === "archive" || f.kind === "thread.removed") {
-          this.threads.delete(id);
-          this.versions.set(id, seq);
-          this.changed();
-        } else if (row) this.put(row, seq);
+          this.put(id, seq);
+        } else if (row) this.put(id, seq, row);
         else if (f.kind === "thread.patched") {
           const prev = this.threads.get(id);
           if (!prev) throw new Error("resync");
           this.put(
-            shell.parse({ ...prev, ...shell.partial().parse(f.patch), id }),
+            id,
             seq,
+            shell.parse({ ...prev, ...shell.partial().parse(f.patch), id }),
           );
         }
       }
     }
     this.cursor = seq;
   }
-  roots() {
+  roots(): ReadonlyMap<string, string> {
+    if (this.representatives) return this.representatives;
     const representatives = new Map<string, string>();
     for (const t of this.threads.values())
       if (entry(t)) representatives.set(t.lineage.rootThreadId, t.id);
+    this.representatives = representatives;
     return representatives;
   }
   rows(): Row[] {

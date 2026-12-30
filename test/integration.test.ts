@@ -81,6 +81,8 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
     res.end(JSON.stringify({ projection: p, hasMoreHistory: false }));
   });
   const ws = new WebSocketServer({ server: fake });
+  let emitShell!: (...items: object[]) => void;
+  const families: string[] = [];
   ws.on("connection", (client, req) => {
     assert.equal(req.headers.authorization, "Bearer private");
     connections++;
@@ -98,6 +100,7 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
           }),
         );
       if (tag === "orchestration.subscribeShell") {
+        emitShell = chunk;
         if (connections === 2) {
           assert.equal(payload.afterSequence, 5);
           chunk({ kind: "snapshot-required" });
@@ -113,18 +116,24 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
             ? { kind: "synchronized", throughSequence: 5 }
             : { kind: "synchronized" },
         );
-      } else if (tag === "orchestration.getThreadFamily")
+      } else if (tag === "orchestration.getThreadFamily") {
+        const root = payload.threadId;
+        families.push(root);
         exit({
-          snapshotSequence: 5,
+          snapshotSequence: root === "main" ? 5 : 10,
           threads: [
-            thread("main"),
+            thread(root, null, root),
             {
-              ...thread("child", "main"),
+              ...thread(
+                root === "main" ? "child" : root + "-child",
+                root,
+                root,
+              ),
               title: "child " + "long title ".repeat(30),
             },
           ],
         });
-      else {
+      } else {
         assert.equal(tag, "orchestration.getThreadProjection");
         assert.ok(!payload.fields.includes("turnItems"));
         slices++;
@@ -244,6 +253,13 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
     error: true,
     value: { error: "unavailable" },
   });
+  const stale = await service.get("main");
+  assert.equal(stale.stale, true);
+  assert.equal(stale.context?.usedTokens, 280000);
+  assert.equal(windows, 4);
+  windowState = "changed";
+  assert.equal((await service.get("main", true)).stale, false);
+  assert.equal(hits, 2);
   windowState = "initial";
   now += 11000;
   const refreshed = await Promise.all(
@@ -309,11 +325,97 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
       await page.click("#find");
       await page.fill("#search", "child");
       assert.equal(await page.locator(".row").count(), 2);
-      await page.click("#more");
-      await page.click("#logout");
-      await page.waitForSelector("#login");
+      await page.waitForSelector(".child progress");
+
+      await t.test(
+        "a visibility refresh survives a slow usage request",
+        async () => {
+          const held = Promise.withResolvers<void>();
+          await page.route(
+            "**/api/contexts",
+            async (route) => {
+              await held.promise;
+              await route.continue();
+            },
+            { times: 1 },
+          );
+          const started = page.waitForRequest("**/api/contexts");
+          await page.click("#more");
+          await page.click("#refresh");
+          await started;
+          const nextList = page.waitForRequest("**/api/threads");
+          await page.evaluate(() =>
+            document.dispatchEvent(new Event("visibilitychange")),
+          );
+          held.resolve();
+          await nextList;
+          await page.waitForSelector("#refresh:enabled", { state: "attached" });
+        },
+      );
+
+      await t.test(
+        "logout discards the pending list and its ETag before relogin",
+        async () => {
+          const held = Promise.withResolvers<void>();
+          await page.route(
+            "**/api/threads",
+            async (route) => {
+              await held.promise;
+              await route.fulfill({ json: tree, headers: { ETag: '"late"' } });
+            },
+            { times: 1 },
+          );
+          const started = page.waitForRequest("**/api/threads");
+          await page.evaluate(() =>
+            document.dispatchEvent(new Event("visibilitychange")),
+          );
+          const pending = await started;
+          await page.click("#more");
+          await page.click("#logout");
+          await page.waitForSelector("#login");
+          held.resolve();
+          await pending.response();
+          const nextList = page.waitForRequest("**/api/threads");
+          await page.fill("#key", "web");
+          await page.click("#login button");
+          assert.equal((await nextList).headers()["if-none-match"], undefined);
+          await page.waitForSelector(".row");
+        },
+      );
     } finally {
       await browser.close();
     }
   }
+  await t.test(
+    "family loading drains beyond the concurrency limit and resumes after reopening",
+    async () => {
+      families.length = 0;
+      const roots = ["a", "b", "c", "d", "e"];
+      emitShell(
+        ...roots.map((id, i) => ({
+          kind: "thread.updated",
+          location: "active",
+          sequence: 6 + i,
+          thread: thread(id, null, id),
+        })),
+      );
+      await until(() => !u.partial && u.tree.rows().length === 12);
+      assert.deepEqual(families.slice().sort(), roots);
+      const patch = {
+        kind: "thread.patched",
+        location: "active",
+        threadId: "a",
+      };
+      emitShell({
+        ...patch,
+        sequence: 11,
+        patch: { settledOverride: "settled" },
+      });
+      await until(() => u.tree.rows().length === 10);
+      emitShell({ ...patch, sequence: 12, patch: { settledOverride: null } });
+      await until(() => families.length > 5 && !u.partial);
+      assert.deepEqual(families.slice(5), ["a"]);
+      assert.equal(u.tree.rows().length, 12);
+    },
+  );
 });

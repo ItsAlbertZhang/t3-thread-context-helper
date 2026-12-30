@@ -10,6 +10,7 @@ type Cached = ReturnType<typeof resolve> & {
   generation: number;
   keyStatus?: string;
   updated?: string;
+  windowError?: string;
 };
 type Result = Partial<Cached["summary"]> & {
   threadId: string;
@@ -78,7 +79,7 @@ export class ContextService {
       }
     };
   }
-  private format(id: string, c?: Cached, error?: string): Result {
+  private format(id: string, c?: Cached, error = c?.windowError): Result {
     const status = statusOf(this.upstream.tree.threads.get(id)) ?? null;
     return {
       ...c?.summary,
@@ -105,7 +106,9 @@ export class ContextService {
       !old ||
       key !== old.key ||
       now - old.verified >=
-        (!active && t?.settledOverride === "settled" ? 1800000 : 60000) ||
+        (!active && !old.windowError && t?.settledOverride === "settled"
+          ? 1800000
+          : 60000) ||
       (!active && t?.updatedAt !== old.updated);
     const pending = this.pending.get(id);
     if (pending) {
@@ -146,7 +149,14 @@ export class ContextService {
               generation: gen,
               etag: response.etag,
             };
-          } else if (old) next = { ...old, key, at: time, verified: time };
+          } else if (old)
+            next = {
+              ...old,
+              key,
+              at: time,
+              verified: time,
+              windowError: undefined,
+            };
           else throw new Error("protocol");
         }
         if (next.summary.threadId !== id) throw new Error("protocol");
@@ -174,6 +184,7 @@ export class ContextService {
           ? error.message
           : "unavailable";
         if (code === "not_found") this.cache.delete(id);
+        else if (old && this.cache.get(id) === old) old.windowError = code;
         return this.format(id, code === "not_found" ? undefined : old, code);
       })
       .finally(() => {

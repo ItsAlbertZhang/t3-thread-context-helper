@@ -54,11 +54,13 @@ On failure, the tool sets `isError: true` and returns only an error code in the 
 
 Click a thread title or the arrow on the left to expand or collapse its descendants, including settled subagents. To see details, hover over the bar or the value to its right, focus the usage indicator with the keyboard, or tap it on a touchscreen. The **···** menu at the bottom lets you search, refresh, expand or collapse all threads, and sign out.
 
-Top-level threads use the same pinning and activity sort keys as the standard T3 sidebar. Siblings appear newest first by creation time. The helper omits device-specific views and settings such as the Working section, custom thread groups, filters, and temporary sort orders.
+Top-level threads use the same pinning and activity sort keys as the standard T3 sidebar. Siblings appear newest first by creation time. The helper omits device-specific views and settings such as the Working section, custom thread groups, filters, and temporary sort orders. Snoozed threads appear in order of scheduled wake time. If T3 wakes a thread early for an approval, a question, or a failure, the helper may still list it at the bottom.
 
 Usage comes from T3’s latest context window report or compaction record and may lag behind generation. A dash (—) means no reading is available. If the window limit is unknown, only the used token count appears. Remaining space is measured against the window limit. Automatic compaction may happen sooner.
 
-While the page is visible, it checks the list and visible rows every 10 seconds. Active threads use a smaller query between window checks, so a new compaction may only appear at the next check. Window checks run on demand, normally at 60-second intervals. The interval increases to 30 minutes for settled, inactive threads. Select **Refresh** to request a check immediately. The dashboard reads a bounded history window. `incomplete` means earlier compaction records may be missing. `stale` means the reading may be out of date.
+While the page is visible, it checks the list and visible rows every 10 seconds. Active threads use a smaller query between window checks, so a new compaction may only appear at the next check. Window checks run on demand, normally at 60-second intervals. The interval increases to 30 minutes only for settled, inactive threads whose last check succeeded. Select **Refresh** to request a check immediately.
+
+If a check fails, the dashboard keeps the last reading and marks it stale until a check succeeds. When T3 truncates history, the smaller query can sometimes find a usage report outside the window. The display may then alternate between an unknown value and an estimate. `incomplete` means earlier compaction records may be missing. `stale` means the reading may be out of date.
 
 The helper tries to resume after a disconnect. If authentication fails, check the upstream token and its permissions. If the protocol is incompatible, check your T3 version.
 

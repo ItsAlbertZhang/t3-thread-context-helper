@@ -42,8 +42,8 @@ let rows = [],
   tag = "",
   state = "connecting",
   partial = false,
-  busy = false,
-  queued = false,
+  activeSync,
+  queued,
   timer;
 let current = null,
   hoverTimer;
@@ -289,6 +289,9 @@ function auth(yes) {
   $("login").hidden = yes;
   $("dashboard").hidden = !yes;
   if (!yes) {
+    activeSync?.abort();
+    activeSync = queued = undefined;
+    clearTimeout(timer);
     hide();
     tag = "";
     rows = [];
@@ -302,8 +305,9 @@ function auth(yes) {
     $("search").hidden = true;
   }
 }
-async function api(path, body) {
+async function api(path, body, signal) {
   const res = await fetch("/api/" + path, {
+    signal,
     method: body ? "POST" : "GET",
     headers: body
       ? { "Content-Type": "application/json" }
@@ -312,13 +316,15 @@ async function api(path, body) {
         : {},
     body: body ? JSON.stringify(body) : undefined,
   });
+  signal?.throwIfAborted();
   if (res.status === 401) auth(false);
   if (res.status === 304) return null;
   if (!res.ok) throw new Error(String(res.status));
   if (res.status === 204) return;
   const data = await res.json();
-  if (path === "threads") tag = res.headers.get("etag") ?? "";
-  return data;
+  return path === "threads"
+    ? { data, etag: res.headers.get("etag") ?? "" }
+    : data;
 }
 function request() {
   clearTimeout(timer);
@@ -326,18 +332,25 @@ function request() {
 }
 async function sync(tree = true, refresh = false) {
   if (document.hidden || !$("login").hidden) return;
-  if (busy) {
-    queued = true;
+  if (activeSync) {
+    // A visible-row update must not downgrade a pending tree or manual refresh.
+    queued ??= { tree: false, refresh: false };
+    queued.tree ||= tree;
+    queued.refresh ||= refresh;
     return;
   }
-  busy = true;
+  clearTimeout(timer);
+  activeSync = new AbortController();
+  const { signal } = activeSync;
   $("refresh").disabled = true;
   try {
     if (tree) {
-      const data = await api("threads");
-      if (!$("login").hidden) return;
+      const response = await api("threads", undefined, signal);
+      if (signal.aborted) return;
       auth(true);
-      if (data) {
+      if (response) {
+        const { data, etag } = response;
+        tag = etag;
         rows = data.threads;
         state = data.state;
         partial = data.partial;
@@ -356,22 +369,27 @@ async function sync(tree = true, refresh = false) {
     const ids = [...visible];
     while (ids.length && !document.hidden && $("login").hidden) {
       const batch = ids.splice(0, 32);
-      for (const item of await api("contexts", { ids: batch, refresh })) {
-        if (!$("login").hidden) return;
+      const items = await api("contexts", { ids: batch, refresh }, signal);
+      if (signal.aborted) return;
+      for (const item of items) {
         cache.set(item.threadId, item);
         const view = views.get(item.threadId);
         if (view) draw(view);
       }
     }
   } catch {
+    if (signal.aborted) return;
     if ($("login").hidden) $("dashboard").hidden = false;
     $("sync").textContent = "Connection failed. Retrying…";
   } finally {
-    busy = false;
-    $("refresh").disabled = false;
-    if (queued) {
-      queued = false;
-      request();
+    if (!signal.aborted) {
+      activeSync = undefined;
+      $("refresh").disabled = false;
+      if (queued) {
+        const next = queued;
+        queued = undefined;
+        void sync(next.tree, next.refresh);
+      }
     }
   }
 }

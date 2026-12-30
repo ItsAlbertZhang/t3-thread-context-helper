@@ -27,7 +27,12 @@ export class Upstream {
   private authorization: string;
   private rpc?: Rpc;
   private shutdown = new AbortController();
-  private families = new Map<string, "loading" | "done" | "failed">();
+  private loaded = new Set<string>();
+  private loading = new Set<string>();
+  private plan?: {
+    roots: ReadonlyMap<string, string>;
+    jobs: MapIterator<[string, string]>;
+  };
   private retry?: NodeJS.Timeout;
   private trimmed = false;
   private omissions = {};
@@ -107,7 +112,12 @@ export class Upstream {
     this.tree.reset(
       await (await this.http("/api/orchestration/shell?" + query)).json(),
     );
-    this.families.clear();
+    this.resetFamilies();
+  }
+  private resetFamilies() {
+    this.loaded.clear();
+    this.loading.clear();
+    this.plan = undefined;
     this.partial = this.trimmed;
   }
   private fill() {
@@ -115,42 +125,38 @@ export class Upstream {
     if (!rpc || !this.trimmed || this.state !== "ready") return;
     const gen = this.tree.generation;
     const roots = this.tree.roots();
-    for (const key of this.families.keys())
-      if (!roots.has(key)) this.families.delete(key);
-    this.partial = [...roots.keys()].some(
-      (id) => this.families.get(id) !== "done",
-    );
-    let loading = [...this.families.values()].filter(
-      (v) => v === "loading",
-    ).length;
-    for (const [root, threadId] of roots) {
-      if (loading >= 3) break;
-      if (this.families.has(root)) continue;
-      this.families.set(root, "loading");
-      loading++;
-      const valid = () =>
-        rpc === this.rpc &&
-        gen === this.tree.generation &&
-        this.families.has(root);
+    // Keep the iterator across completions so loading the next family is O(1).
+    if (this.plan?.roots !== roots) {
+      for (const key of this.loaded)
+        if (!roots.has(key)) this.loaded.delete(key);
+      this.plan = { roots, jobs: roots.entries() };
+    }
+    this.partial = this.loaded.size !== roots.size;
+    while (this.partial && this.loading.size < 3) {
+      const job = this.plan.jobs.next().value;
+      if (!job) break;
+      const [root, threadId] = job;
+      if (this.loaded.has(root) || this.loading.has(root)) continue;
+      this.loading.add(root);
+      const valid = () => rpc === this.rpc && gen === this.tree.generation;
       void rpc
         .call("getThreadFamily", { threadId })
         .then((result) => {
-          if (!valid()) return;
+          if (!valid() || !this.tree.roots().has(root)) return;
           this.tree.merge(result);
-          this.families.set(root, "done");
+          this.loaded.add(root);
         })
         .catch(() => {
           if (!valid()) return;
-          this.families.set(root, "failed");
           this.retry ??= setTimeout(() => {
             this.retry = undefined;
-            for (const [key, state] of this.families)
-              if (state === "failed") this.families.delete(key);
+            this.plan = undefined;
             this.fill();
           }, 15000);
         })
         .finally(() => {
           if (valid()) {
+            this.loading.delete(root);
             this.fill();
             this.onChange();
           }
@@ -187,7 +193,7 @@ export class Upstream {
             const generation = t.generation;
             const revision = t.revision;
             t.apply(item);
-            if (generation !== t.generation) this.families.clear();
+            if (generation !== t.generation) this.resetFamilies();
             if ((item as { kind: string }).kind === "synchronized") {
               clearTimeout(watchdog);
               attempts = 0;
@@ -223,8 +229,8 @@ export class Upstream {
         clearTimeout(watchdog);
         this.rpc?.stop();
         this.rpc = undefined;
-        for (const [id, status] of this.families)
-          if (status === "loading") this.families.delete(id);
+        this.loading.clear();
+        this.plan = undefined;
       }
       if (!signal.aborted) {
         const ms =
