@@ -143,14 +143,8 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
   });
   const u = new Upstream(await listen(fake), "private");
   const service = new ContextService(u, () => now);
-  const origins: URL[] = [];
-  const server = createApp(service, {
-    origins,
-    webKey: "web",
-    mcpKey: "agent",
-  });
+  const server = createApp(service);
   const base = await listen(server);
-  origins.push(new URL(base));
   const client = new Client({ name: "test", version: "1" });
   const run = u.run();
   t.after(async () => {
@@ -166,11 +160,12 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
   });
   await until(() => u.state === "ready" && !u.partial);
   assert.equal(windows, 0);
-  assert.equal((await fetch(base + "/api/threads")).status, 401);
+  const tree = await (await fetch(base + "/api/threads")).json();
+  assert.equal(tree.threads.length, 2);
   assert.equal(
-    (await fetch(base + "/mcp", { headers: { authorization: "Bearer web" } }))
+    (await fetch(base + "/mcp", { headers: { "X-Forwarded-For": "10.0.0.2" } }))
       .status,
-    401,
+    403,
   );
   assert.equal(
     (
@@ -180,34 +175,8 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
     ).status,
     403,
   );
-  const login = await fetch(base + "/api/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ key: "web" }),
-  });
-  const headers = {
-    cookie: login.headers.get("set-cookie")!.split(";")[0],
-    "Content-Type": "application/json",
-  };
-  const tree = await (await fetch(base + "/api/threads", { headers })).json();
-  assert.equal(tree.threads.length, 2);
-  const secondLogin = await fetch(base + "/api/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ key: "web" }),
-  });
-  const other = {
-    cookie: secondLogin.headers.get("set-cookie")!.split(";")[0],
-  };
-  await fetch(base + "/api/logout", { method: "POST", headers: other });
-  assert.equal(
-    (await fetch(base + "/api/threads", { headers: other })).status,
-    401,
-  );
   await client.connect(
-    new StreamableHTTPClientTransport(new URL(base + "/mcp"), {
-      requestInit: { headers: { authorization: "Bearer agent" } },
-    }),
+    new StreamableHTTPClientTransport(new URL(base + "/mcp")),
   );
   const tools = await client.listTools();
   assert.deepEqual(
@@ -229,7 +198,7 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
   };
   const web = await fetch(base + "/api/contexts", {
     method: "POST",
-    headers,
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids: ["main", "gone"] }),
   });
   const data = await web.json();
@@ -283,8 +252,6 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
       });
       page.setDefaultTimeout(5000);
       await page.goto(base);
-      await page.fill("#key", "web");
-      await page.click("#login button");
       await page.waitForSelector("progress");
       const root = page.locator(".row").first();
       const title = root.locator(".name");
@@ -350,36 +317,6 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
           held.resolve();
           await nextList;
           await page.waitForSelector("#refresh:enabled", { state: "attached" });
-        },
-      );
-
-      await t.test(
-        "logout discards the pending list and its ETag before relogin",
-        async () => {
-          const held = Promise.withResolvers<void>();
-          await page.route(
-            "**/api/threads",
-            async (route) => {
-              await held.promise;
-              await route.fulfill({ json: tree, headers: { ETag: '"late"' } });
-            },
-            { times: 1 },
-          );
-          const started = page.waitForRequest("**/api/threads");
-          await page.evaluate(() =>
-            document.dispatchEvent(new Event("visibilitychange")),
-          );
-          const pending = await started;
-          await page.click("#more");
-          await page.click("#logout");
-          await page.waitForSelector("#login");
-          held.resolve();
-          await pending.response();
-          const nextList = page.waitForRequest("**/api/threads");
-          await page.fill("#key", "web");
-          await page.click("#login button");
-          assert.equal((await nextList).headers()["if-none-match"], undefined);
-          await page.waitForSelector(".row");
         },
       );
     } finally {

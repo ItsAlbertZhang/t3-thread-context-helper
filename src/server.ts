@@ -3,7 +3,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -19,11 +19,6 @@ const batch = z.object({
   ids: z.array(id).min(1).max(32),
   refresh: z.boolean().optional(),
 });
-function match(a: string | undefined, b: string) {
-  const input = Buffer.from(a ?? "");
-  const expected = Buffer.from(b);
-  return input.length === expected.length && timingSafeEqual(input, expected);
-}
 async function body(req: IncomingMessage) {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json")
     throw new Error("json");
@@ -82,11 +77,8 @@ async function mcp(
   await server.connect(transport);
   await transport.handleRequest(req, res, data);
 }
-export type Access = { origins: URL[]; webKey: string; mcpKey: string };
-export function createApp(service: ContextService, config: Access) {
+export function createApp(service: ContextService) {
   const instance = randomBytes(8).toString("hex");
-  // Bounded and checked on access only. No periodic session cleanup.
-  const sessions = new Map<string, number>();
   const assets = new Map(
     ["index.html", "app.js", "app.css"].map((name) => [
       "/" + name,
@@ -105,17 +97,21 @@ export function createApp(service: ContextService, config: Access) {
       res.end(JSON.stringify(value));
     };
     try {
-      const origin = config.origins.find((o) => o.host === req.headers.host);
+      const port = req.socket.localPort;
+      const host = req.headers.host;
       if (
-        !origin ||
-        (req.headers.origin && req.headers.origin !== origin.origin)
+        req.socket.remoteAddress !== "127.0.0.1" ||
+        (host !== "127.0.0.1:" + port && host !== "localhost:" + port) ||
+        (req.headers.origin !== undefined &&
+          req.headers.origin !== "http://" + host) ||
+        "forwarded" in req.headers ||
+        "x-forwarded-for" in req.headers ||
+        "x-forwarded-host" in req.headers
       )
         return send(403);
       const path = req.url === "/" ? "/index.html" : (req.url ?? "");
       const post = req.method === "POST";
       if (path === "/mcp") {
-        if (!match(req.headers.authorization, "Bearer " + config.mcpKey))
-          return send(401);
         if (!post) {
           res.setHeader("Allow", "POST");
           return send(405);
@@ -132,29 +128,6 @@ export function createApp(service: ContextService, config: Access) {
               : "text/html") + "; charset=utf-8",
         );
         return void res.end(assets.get(path));
-      }
-      const cookie = req.headers.cookie
-        ?.split(/;\s*/)
-        .find((x) => x.startsWith("t3context="));
-      const cookieFlags =
-        "; HttpOnly; SameSite=Strict; Path=/api" +
-        (origin.protocol === "https:" ? "; Secure" : "");
-      if (post && path === "/api/login") {
-        const { key } = z.object({ key: z.string() }).parse(await body(req));
-        if (!match(key, config.webKey)) return send(401);
-        if (cookie) sessions.delete(cookie);
-        const session = "t3context=" + randomBytes(32).toString("hex");
-        if (sessions.size >= 32) sessions.delete(sessions.keys().next().value!);
-        sessions.set(session, Date.now() + 7 * 86400000);
-        res.setHeader("Set-Cookie", session + cookieFlags);
-        return send(204);
-      }
-      if (!cookie || (sessions.get(cookie) ?? 0) <= Date.now())
-        return send(401);
-      if (post && path === "/api/logout") {
-        sessions.delete(cookie);
-        res.setHeader("Set-Cookie", "t3context=; Max-Age=0" + cookieFlags);
-        return send(204);
       }
       const { tree, state, partial, environmentId } = service.upstream;
       if (req.method === "GET" && path === "/api/health")

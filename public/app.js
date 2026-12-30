@@ -42,7 +42,7 @@ let rows = [],
   tag = "",
   state = "connecting",
   partial = false,
-  activeSync,
+  busy = false,
   queued,
   timer;
 let current = null,
@@ -285,29 +285,8 @@ function render() {
     ? "No matching threads"
     : "No unsettled threads";
 }
-function auth(yes) {
-  $("login").hidden = yes;
-  $("dashboard").hidden = !yes;
-  if (!yes) {
-    activeSync?.abort();
-    activeSync = queued = undefined;
-    clearTimeout(timer);
-    hide();
-    tag = "";
-    rows = [];
-    visible.clear();
-    cache.clear();
-    views.clear();
-    expanded.clear();
-    observer.disconnect();
-    $("rows").replaceChildren();
-    $("search").value = "";
-    $("search").hidden = true;
-  }
-}
-async function api(path, body, signal) {
+async function api(path, body) {
   const res = await fetch("/api/" + path, {
-    signal,
     method: body ? "POST" : "GET",
     headers: body
       ? { "Content-Type": "application/json" }
@@ -316,8 +295,6 @@ async function api(path, body, signal) {
         : {},
     body: body ? JSON.stringify(body) : undefined,
   });
-  signal?.throwIfAborted();
-  if (res.status === 401) auth(false);
   if (res.status === 304) return null;
   if (!res.ok) throw new Error(String(res.status));
   if (res.status === 204) return;
@@ -331,8 +308,8 @@ function request() {
   timer = setTimeout(() => sync(false), 120);
 }
 async function sync(tree = true, refresh = false) {
-  if (document.hidden || !$("login").hidden) return;
-  if (activeSync) {
+  if (document.hidden) return;
+  if (busy) {
     // A visible-row update must not downgrade a pending tree or manual refresh.
     queued ??= { tree: false, refresh: false };
     queued.tree ||= tree;
@@ -340,14 +317,11 @@ async function sync(tree = true, refresh = false) {
     return;
   }
   clearTimeout(timer);
-  activeSync = new AbortController();
-  const { signal } = activeSync;
+  busy = true;
   $("refresh").disabled = true;
   try {
     if (tree) {
-      const response = await api("threads", undefined, signal);
-      if (signal.aborted) return;
-      auth(true);
+      const response = await api("threads");
       if (response) {
         const { data, etag } = response;
         tag = etag;
@@ -367,10 +341,9 @@ async function sync(tree = true, refresh = false) {
             : "";
     }
     const ids = [...visible];
-    while (ids.length && !document.hidden && $("login").hidden) {
+    while (ids.length && !document.hidden) {
       const batch = ids.splice(0, 32);
-      const items = await api("contexts", { ids: batch, refresh }, signal);
-      if (signal.aborted) return;
+      const items = await api("contexts", { ids: batch, refresh });
       for (const item of items) {
         cache.set(item.threadId, item);
         const view = views.get(item.threadId);
@@ -378,45 +351,22 @@ async function sync(tree = true, refresh = false) {
       }
     }
   } catch {
-    if (signal.aborted) return;
-    if ($("login").hidden) $("dashboard").hidden = false;
     $("sync").textContent = "Connection failed. Retrying…";
   } finally {
-    if (!signal.aborted) {
-      activeSync = undefined;
-      $("refresh").disabled = false;
-      if (queued) {
-        const next = queued;
-        queued = undefined;
-        void sync(next.tree, next.refresh);
-      }
+    busy = false;
+    $("refresh").disabled = false;
+    if (queued) {
+      const next = queued;
+      queued = undefined;
+      void sync(next.tree, next.refresh);
     }
   }
 }
-$("login").onsubmit = async (e) => {
-  e.preventDefault();
-  try {
-    await api("login", { key: $("key").value });
-    $("key").value = "";
-    $("message").textContent = "";
-    auth(true);
-    await sync();
-  } catch {
-    $("message").textContent = "Check your access key and connection.";
-  }
-};
 $("actions").ontoggle = () => {
   if ($("actions").matches(":popover-open"))
     place($("actions"), $("more"), true);
 };
 $("actions").onclick = () => $("actions").hidePopover();
-$("logout").onclick = async () => {
-  try {
-    await api("logout", {});
-  } finally {
-    auth(false);
-  }
-};
 $("refresh").onclick = () => sync(true, true);
 function search(show) {
   $("search").hidden = !show;
@@ -440,7 +390,7 @@ document.addEventListener("keydown", (e) => {
     if (current) hide();
     else if (!$("search").hidden) search(false);
   }
-  if ((e.ctrlKey || e.metaKey) && e.key === "f" && !$("dashboard").hidden) {
+  if ((e.ctrlKey || e.metaKey) && e.key === "f") {
     e.preventDefault();
     search(true);
   }

@@ -1,6 +1,6 @@
 # T3 Thread Context Helper
 
-Check context usage for each T3 Code thread in a mobile browser or let an agent query it over MCP. A single Node.js process serves both interfaces and shares one upstream WebSocket connection. The helper has read-only access to one T3 environment. It targets T3 Code orchestration protocol v2, using revision `ea01e1abe93` as its reference.
+Check context usage for each T3 Code thread in a local browser or let an agent query it over MCP. A single Node.js process serves both interfaces and shares one upstream WebSocket connection. The helper has read-only access to one T3 environment. It targets T3 Code orchestration protocol v2, using revision `ea01e1abe93` as its reference.
 
 ## Getting started
 
@@ -17,26 +17,23 @@ Edit your local `.env` file or set the corresponding environment variables direc
 | --- | --- |
 | T3_ORIGIN | HTTP(S) origin of your T3 server. Include only the scheme, host, and port. Replace the example port with your server’s port. |
 | T3_TOKEN | Bearer token for a regular T3 environment session with `orchestration:read` scope. Enter only the token value. |
-| WEB_KEY | Random key for browser sign-in. |
-| MCP_KEY | Separate random key for MCP. |
-| PORT | Local listening port. Defaults to `4317`. |
-| PUBLIC_ORIGIN | Optional full HTTPS origin of the reverse proxy. |
+| PORT | Local listening port. Defaults to `12800`. |
 
-External MCP credentials won’t work for the upstream HTTP and WebSocket connections. To create a dedicated read-only environment session, run `t3 auth session issue --scope orchestration:read --token-only` on the machine running T3. Store the output securely. Replace the token and restart the helper when the session expires. Keep secrets out of chats, URLs, and version control.
+The web and MCP endpoints require no authentication. Only the helper needs a token to connect to T3. Use a regular environment session. External MCP credentials won’t work.
 
-Use two distinct service keys of at least 24 characters each. Generate them with a password manager or run `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` twice locally.
+To issue a read-only session, run `t3 auth session issue --scope orchestration:read --label t3-thread-context-helper --token-only` on the machine running T3. Store the output securely. Replace the token and restart the helper before the session expires. Keep the token out of chats, URLs, scheduled task arguments, and version control.
 
 ```powershell
 npm start
 ```
 
-Open `http://127.0.0.1:4317/` locally and enter `WEB_KEY`. Each sign-in creates a separate HttpOnly session cookie. Signing out revokes only that session. The server keeps the last 32 sessions in memory for up to seven days. Sign in again after a restart.
+Open `http://127.0.0.1:12800/` on the same machine. The helper listens only on the IPv4 loopback address. Both endpoints check the client address, `Host`, and browser `Origin` and reject requests with proxy forwarding headers.
 
-For mobile access, point a private HTTPS reverse proxy at the loopback address, preserve the original `Host` header, and set `PUBLIC_ORIGIN` to the origin used on your phone. Serve the app at the root path. Limit proxy access to the dashboard and `/api/`. Use HTTPS when connecting to a remote T3 server.
+**Other users and processes on this machine can also read thread titles, projects, status, and usage.** Do not forward this unauthenticated port to other devices.
 
 ## MCP
 
-Configure your Streamable HTTP client to use `http://127.0.0.1:4317/mcp`. Set `Authorization: Bearer <MCP_KEY>` in the client’s secure configuration. The helper does not register itself. Share the key only with trusted agents. It grants access to usage across all projects in the environment, including settled threads queried by ID.
+Connect to `http://127.0.0.1:12800/mcp` over Streamable HTTP. No API key is required.
 
 The only tool, `get_thread_context`, takes one required argument, `threadId`. To check its own usage, an agent can get `currentThreadId` from T3’s built-in `t3_thread_list` tool. Every call checks the latest window with T3, regardless of the web refresh interval.
 
@@ -52,7 +49,7 @@ On failure, the tool sets `isError: true` and returns only an error code in the 
 
 ## Reading the dashboard
 
-Click a thread title or the arrow on the left to expand or collapse its descendants, including settled subagents. To see details, hover over the bar or the value to its right, focus the usage indicator with the keyboard, or tap it on a touchscreen. The **···** menu at the bottom lets you search, refresh, expand or collapse all threads, and sign out.
+Click a thread title or the arrow on the left to expand or collapse its descendants, including settled subagents. To see details, hover over the bar or the value to its right, focus the usage indicator with the keyboard, or tap it on a touchscreen. The **···** menu at the bottom lets you search, refresh, and expand or collapse all threads.
 
 Top-level threads use the same pinning and activity sort keys as the standard T3 sidebar. Siblings appear newest first by creation time. The helper omits device-specific views and settings such as the Working section, custom thread groups, filters, and temporary sort orders. Snoozed threads appear in order of scheduled wake time. If T3 wakes a thread early for an approval, a question, or a failure, the helper may still list it at the bottom.
 

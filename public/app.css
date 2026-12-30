@@ -53,7 +53,6 @@ main {
   }
 }
 #dashboard,
-#login,
 #actions,
 #detail {
   background: var(--card);
@@ -291,36 +290,11 @@ progress::-moz-progress-bar {
   border-radius: 9px;
 }
 #sync:not(:empty),
-.empty,
-#message:not(:empty) {
+.empty {
   font-size: 13px;
   color: var(--label);
   text-align: center;
   padding: 10px;
-}
-#login {
-  margin: 30svh auto 0;
-  max-width: 320px;
-  display: grid;
-  grid-template-columns: 1fr 42px;
-  padding: 6px;
-}
-#login input {
-  padding: 0 12px;
-  font-size: 16px;
-  outline: none;
-}
-#login:focus-within {
-  outline: 1px solid var(--track);
-}
-#login button {
-  font-size: 22px;
-  height: 42px;
-  border-radius: 11px;
-  background: var(--hover);
-}
-#message {
-  grid-column: 1/-1;
 }
 @media (max-width: 560px) {
   main {

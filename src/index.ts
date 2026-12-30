@@ -18,30 +18,11 @@ function parseOrigin(value: string) {
 }
 const origin = parseOrigin(required("T3_ORIGIN"));
 const token = required("T3_TOKEN");
-const webKey = required("WEB_KEY");
-const mcpKey = required("MCP_KEY");
-if (
-  new Set([webKey, mcpKey, token]).size !== 3 ||
-  Math.min(webKey.length, mcpKey.length) < 24
-)
-  throw new Error(
-    "Use distinct secrets, at least 24 characters per helper key",
-  );
-const port = Number(process.env.PORT ?? 4317);
-const origins = [
-  parseOrigin("http://127.0.0.1:" + port),
-  parseOrigin("http://localhost:" + port),
-];
-if (process.env.PUBLIC_ORIGIN)
-  origins.push(parseOrigin(process.env.PUBLIC_ORIGIN));
+const port = Number(process.env.PORT ?? 12800);
 const upstream = new Upstream(origin.origin, token);
-const server = createApp(new ContextService(upstream), {
-  origins,
-  webKey,
-  mcpKey,
-});
+const server = createApp(new ContextService(upstream));
 server.listen(port, "127.0.0.1", () => {
-  console.log("T3 Context · " + origins[0].origin);
+  console.log("T3 Context · http://127.0.0.1:" + port);
   void upstream.run();
 });
 function stop() {
