@@ -69,3 +69,7 @@ npm test
 ```
 
 Tests connect only to local mock services. Set `TEST_CHROME` to the absolute path of your local Chrome executable before running the tests to include headless browser checks for narrow-screen interactions. See the [design document](DESIGN.md) for details.
+
+## License
+
+[MIT](LICENSE) © 2026 Albert Zhang
