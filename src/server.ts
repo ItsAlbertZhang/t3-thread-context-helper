@@ -55,29 +55,26 @@ async function mcp(
     "get_thread_context",
     {
       description:
-        "Read the latest T3 context window for a thread. To query yourself, pass currentThreadId from t3_thread_list. A null count means unknown. refresh rechecks the visible window.",
+        "Read T3 context tokens. For this thread use currentThreadId from t3_thread_list. Null means unknown. Incomplete indicates partial history.",
       annotations: { readOnlyHint: true },
-      inputSchema: { threadId: id, refresh: z.boolean().optional() },
+      inputSchema: z.strictObject({ threadId: id }),
     },
-    async ({ threadId, refresh }) => {
-      const r = await service.get(threadId, refresh, true);
-      return result(r, !!r.error && !r.checkedAt);
+    async ({ threadId }) => {
+      const { context, incomplete, error, stale } = await service.get(
+        threadId,
+        true,
+        true,
+      );
+      if (error || stale) return result({ error: error ?? "offline" }, true);
+      const percent = context?.usedPercentage;
+      return result({
+        used: context?.usedTokens ?? null,
+        max: context?.maxTokens ?? null,
+        remaining: context?.remainingTokens ?? null,
+        percent: percent == null ? null : Math.round(percent * 10) / 10,
+        ...(incomplete ? { incomplete: true } : {}),
+      });
     },
-  );
-  server.registerTool(
-    "list_thread_contexts",
-    {
-      description:
-        "List unsettled main threads and their descendants, including settled children. Pass nextCursor to continue. Partial results may be missing families during sync.",
-      annotations: { readOnlyHint: true },
-      inputSchema: {
-        projectId: z.string().optional(),
-        cursor: z.number().int().nonnegative().optional(),
-        limit: z.number().int().min(1).max(32).optional(),
-      },
-    },
-    async ({ projectId, cursor, limit }) =>
-      result(await service.list(projectId, cursor, limit)),
   );
   res.once("close", () => {
     void server.close();

@@ -33,6 +33,7 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
     slices = 0,
     connections = 0,
     hits = 0;
+  let windowState: "initial" | "changed" | "failed" = "initial";
   const fake = createServer((req, res) => {
     assert.equal(req.headers.authorization, "Bearer private");
     const url = new URL(req.url!, "http://localhost");
@@ -56,16 +57,28 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
       return;
     }
     windows++;
-    if (req.headers["if-none-match"] === 'W/"v1"') {
+    if (windowState === "failed") {
+      res.writeHead(503);
+      res.end();
+      return;
+    }
+    const etag = 'W/"' + windowState + '"';
+    if (req.headers["if-none-match"] === etag) {
       hits++;
       res.writeHead(304);
       res.end();
       return;
     }
-    res.setHeader("etag", 'W/"v1"');
-    res.end(
-      JSON.stringify({ projection: projection(id), hasMoreHistory: false }),
-    );
+    res.setHeader("etag", etag);
+    const p = projection(id);
+    if (windowState === "changed") {
+      p.providerTurns[0].tokenUsage = {
+        usedTokens: 280000,
+        maxTokens: 828400,
+        updatedAt: p.thread.updatedAt,
+      };
+    }
+    res.end(JSON.stringify({ projection: p, hasMoreHistory: false }));
   });
   const ws = new WebSocketServer({ server: fake });
   ws.on("connection", (client, req) => {
@@ -103,7 +116,13 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
       } else if (tag === "orchestration.getThreadFamily")
         exit({
           snapshotSequence: 5,
-          threads: [thread("main"), thread("child", "main")],
+          threads: [
+            thread("main"),
+            {
+              ...thread("child", "main"),
+              title: "child " + "long title ".repeat(30),
+            },
+          ],
         });
       else {
         assert.equal(tag, "orchestration.getThreadProjection");
@@ -182,30 +201,50 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
     }),
   );
   const tools = await client.listTools();
-  assert.equal(tools.tools.length, 2);
-  const read = () =>
-    client.callTool({
+  assert.deepEqual(
+    tools.tools.map((t) => t.name),
+    ["get_thread_context"],
+  );
+  assert.deepEqual(Object.keys(tools.tools[0].inputSchema.properties!), [
+    "threadId",
+  ]);
+  const read = async () => {
+    const agent = await client.callTool({
       name: "get_thread_context",
       arguments: { threadId: "main" },
     });
-  const [web, agent] = await Promise.all([
-    fetch(base + "/api/contexts", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ ids: ["main", "gone"] }),
-    }),
-    read(),
-  ]);
+    return {
+      error: agent.isError,
+      value: JSON.parse((agent.content as { text: string }[])[0].text),
+    };
+  };
+  const web = await fetch(base + "/api/contexts", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ ids: ["main", "gone"] }),
+  });
   const data = await web.json();
-  assert.deepEqual(
-    JSON.parse((agent.content as { text: string }[])[0].text),
-    data[0],
-  );
+  assert.equal(data[0].context.usedTokens, 600);
   assert.equal(data[1].error, "not_found");
   assert.doesNotMatch(JSON.stringify(data), /PRIVATE BODY|private/);
   assert.equal(windows, 1);
-  await service.get("main", true);
+  // With the clock frozen, even a warm Web cache must be revalidated for MCP.
+  windowState = "changed";
+  const fresh = await read();
+  assert.deepEqual(fresh, {
+    error: false,
+    value: { used: 280000, max: 828400, remaining: 548400, percent: 33.8 },
+  });
+  assert.deepEqual(await read(), fresh);
   assert.equal(hits, 1);
+  assert.equal((await service.get("main")).context?.usedTokens, 280000);
+  assert.equal(windows, 3);
+  windowState = "failed";
+  assert.deepEqual(await read(), {
+    error: true,
+    value: { error: "unavailable" },
+  });
+  windowState = "initial";
   now += 11000;
   const refreshed = await Promise.all(
     Array.from({ length: 8 }, () => service.get("main")),
@@ -231,14 +270,46 @@ test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share
       await page.fill("#key", "web");
       await page.click("#login button");
       await page.waitForSelector("progress");
-      await page.click(".toggle");
-      await page.waitForSelector(".child progress");
+      const root = page.locator(".row").first();
+      const title = root.locator(".name");
+      await title.hover();
+      await page.waitForTimeout(250);
+      assert.equal(await page.isVisible("#detail"), false);
+      await root.locator("progress").hover();
+      await page.waitForSelector("#detail");
+      assert.match(await page.innerText("#detail"), /600 \/ 1,000/);
+      await root.locator(".value").hover();
+      assert.ok(await page.isVisible("#detail"));
+      await title.hover();
+      assert.equal(await page.isVisible("#detail"), false);
+      assert.equal(await root.locator(".value").textContent(), "600 / 1k");
       assert.equal(
-        await page.evaluate(() => document.documentElement.scrollWidth),
-        360,
+        await root.locator(".project").innerText(),
+        "Sample project",
       );
+      const track = (selector: string) =>
+        page.locator(selector).evaluate((bar) => {
+          const { x, width } = bar.getBoundingClientRect();
+          return { x, width };
+        });
+      const before = await track(".row progress");
+      await title.click();
+      await page.waitForSelector(".child progress");
+      assert.deepEqual(await track(".child progress"), before);
+      assert.deepEqual(await track(".row:first-child progress"), before);
+      assert.ok(
+        await page.evaluate(() => {
+          const root = document.documentElement;
+          return root.scrollWidth <= root.clientWidth;
+        }),
+      );
+      await title.click();
+      assert.equal(await page.locator(".row").count(), 1);
+      await page.click("#more");
+      await page.click("#find");
       await page.fill("#search", "child");
-      assert.equal(await page.locator("article").count(), 2);
+      assert.equal(await page.locator(".row").count(), 2);
+      await page.click("#more");
       await page.click("#logout");
       await page.waitForSelector("#login");
     } finally {

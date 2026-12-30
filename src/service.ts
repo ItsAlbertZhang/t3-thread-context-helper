@@ -191,23 +191,4 @@ export class ContextService {
     this.pending.set(id, { full, promise });
     return promise;
   }
-  list(projectId?: string, cursor = 0, limit = 12) {
-    const u = this.upstream;
-    const partialAtRead = u.partial;
-    const rows = u.tree
-      .rows()
-      .filter((t) => !projectId || t.projectId === projectId);
-    return Promise.all(
-      rows
-        .slice(cursor, cursor + limit)
-        .map(async (r) => ({ ...r, ...(await this.get(r.threadId)) })),
-    ).then((threads) => ({
-      state: u.state,
-      partial: partialAtRead || u.partial,
-      environmentId: u.environmentId,
-      total: rows.length,
-      nextCursor: cursor + limit < rows.length ? cursor + limit : null,
-      threads,
-    }));
-  }
 }

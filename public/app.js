@@ -13,39 +13,188 @@ const labels = {
   rolled_back: "Rolled back",
 };
 const states = {
-  ready: "Connected",
-  connecting: "Syncing",
+  ready: "",
+  connecting: "Syncing…",
   auth: "T3 authentication failed",
   offline: "T3 offline",
   rpc_error: "Subscription failed",
   protocol: "Incompatible protocol",
 };
 const number = (n) => n.toLocaleString("en-US");
-const time = (s) =>
-  new Date(s).toLocaleString("en-US", {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-function el(tag, cls, text) {
-  const x = document.createElement(tag);
-  if (cls) x.className = cls;
-  if (text != null) x.textContent = text;
-  return x;
+function compact(n) {
+  if (n < 1000) return String(n);
+  if (n < 10000) return Math.round(n / 100) / 10 + "k";
+  if (n < 999500) return Math.round(n / 1000) + "k";
+  return Math.round(n / 100000) / 10 + "m";
 }
-let tag = "",
-  rows = [],
-  state = "",
-  partial = true,
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+const expanded = new Set(),
+  cache = new Map(),
+  views = new Map(),
+  visible = new Set();
+let rows = [],
+  tag = "",
+  state = "connecting",
+  partial = false,
   busy = false,
-  all = false,
-  queued = false;
-const open = new Set(),
-  visible = new Set(),
-  details = new Map(),
-  cache = new Map();
+  queued = false,
+  timer;
+let current = null,
+  hoverTimer;
+const tooltip = $("detail");
+function place(box, target, center = false) {
+  const { width, height } = box.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  const x = center ? (rect.left + rect.right - width) / 2 : rect.right - width;
+  const below = rect.bottom + 6;
+  const y = below + height <= innerHeight - 10 ? below : rect.top - height - 6;
+  box.style.left = Math.max(10, Math.min(x, innerWidth - width - 10)) + "px";
+  box.style.top = Math.max(10, Math.min(y, innerHeight - height - 10)) + "px";
+}
+function hide() {
+  clearTimeout(hoverTimer);
+  current?.removeAttribute("aria-describedby");
+  current?.classList.remove("current");
+  current = null;
+  tooltip.hidden = true;
+}
+function show(view) {
+  hide();
+  if (!view.meter.isConnected) return;
+  current = view.meter;
+  current.classList.add("current");
+  current.setAttribute("aria-describedby", "detail");
+  fillTooltip(view.row);
+}
+function fillTooltip(row) {
+  const data = cache.get(row.threadId),
+    c = data?.context;
+  const title = el("strong", "", row.title);
+  const status =
+    (row.settled ? "Settled · " : "") + (labels[row.status] ?? row.status);
+  tooltip.replaceChildren(title, el("p", "", row.project + " · " + status));
+  if (c) {
+    const ceiling = c.maxTokens != null ? " / " + number(c.maxTokens) : "";
+    const amount = el(
+      "p",
+      "amount",
+      number(c.usedTokens) + ceiling + " tokens",
+    );
+    if (c.usedPercentage != null)
+      amount.append(el("strong", "", c.usedPercentage.toFixed(1) + "%"));
+    tooltip.append(amount);
+    if (c.remainingTokens != null)
+      tooltip.append(
+        el("p", "", number(c.remainingTokens) + " tokens remaining"),
+      );
+    if (c.autoCompactThreshold)
+      tooltip.append(
+        el("p", "", "Auto-compact at " + number(c.autoCompactThreshold)),
+      );
+  } else {
+    tooltip.append(
+      el(
+        "p",
+        "amount",
+        !data
+          ? "Loading…"
+          : data.error
+            ? "Could not load usage"
+            : "No usage reported",
+      ),
+    );
+  }
+  tooltip.append(el("p", "context", row.provider + " / " + row.model));
+  if (data?.usageUpdatedAt)
+    tooltip.append(
+      el("p", "", new Date(data.usageUpdatedAt).toLocaleString("en-US")),
+    );
+  if (data?.stale || data?.incomplete)
+    tooltip.append(
+      el("p", "", data.stale ? "Last known usage" : "Incomplete history"),
+    );
+  tooltip.hidden = false;
+  place(tooltip, current);
+}
+function draw(view) {
+  const { row, meter, bar, value, used, limit } = view;
+  const data = cache.get(row.threadId),
+    c = data?.context;
+  const percent = c?.usedPercentage;
+  meter.classList.toggle("unknown", percent == null);
+  meter.classList.toggle("stale", !!(data?.stale || data?.incomplete));
+  bar.value = percent ?? 0;
+  const prefix = data?.stale || data?.incomplete ? "≈ " : "";
+  used.textContent = c ? prefix + compact(c.usedTokens) : data ? "—" : "…";
+  value.classList.toggle("single", !c?.maxTokens);
+  limit.textContent = c?.maxTokens ? compact(c.maxTokens) : "";
+  if (current === meter) fillTooltip(row);
+}
+function makeRow(row, hasChildren) {
+  const id = row.threadId,
+    element = el("div", "row" + (row.depth ? " child" : ""));
+  element.dataset.id = id;
+  const thread = el(hasChildren ? "button" : "div", "thread");
+  const label = el("span", "label");
+  label.style.setProperty("--indent", Math.min(4, row.depth) * 1.2 + "em");
+  label.append(el("span", "name", row.title));
+  const project = el("span", "project", row.project);
+  thread.append(project, label);
+  thread.onpointerenter = hide;
+  if (hasChildren)
+    thread.onclick = () => {
+      hide();
+      if (expanded.has(id)) expanded.delete(id);
+      else expanded.add(id);
+      render();
+    };
+
+  const meter = el("button", "meter"),
+    bar = el("progress"),
+    value = el("span", "value"),
+    used = el("span", "used"),
+    limit = el("span", "limit");
+  bar.max = 100;
+  bar.setAttribute("aria-hidden", "true");
+  value.append(used, el("span", "slash", " / "), limit);
+  meter.append(bar, value);
+  meter.setAttribute("aria-label", "Context usage for " + row.title);
+  element.append(thread, meter);
+  const view = {
+    row,
+    element,
+    thread,
+    project,
+    meter,
+    bar,
+    value,
+    used,
+    limit,
+  };
+  meter.onpointerenter = (e) => {
+    if (e.pointerType !== "mouse") return;
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => show(view), 180);
+  };
+  meter.onpointerleave = (e) => {
+    if (e.pointerType === "mouse") hide();
+  };
+  meter.onfocus = () => {
+    if (meter.matches(":focus-visible")) show(view);
+  };
+  meter.onblur = hide;
+  meter.onclick = (e) => {
+    if (current === meter && e.pointerType !== "mouse") hide();
+    else show(view);
+  };
+  return view;
+}
 const observer = new IntersectionObserver(
   (entries) => {
     let added = false;
@@ -59,21 +208,98 @@ const observer = new IntersectionObserver(
     }
     if (added) request();
   },
-  { rootMargin: "90px" },
+  { rootMargin: "80px" },
 );
+function parents() {
+  return new Set(rows.filter((r) => r.depth).map((r) => r.parentThreadId));
+}
+function render() {
+  const query = $("search").value.trim().toLowerCase();
+  const byId = new Map(rows.map((r) => [r.threadId, r]));
+  const branches = parents(),
+    matches = new Set();
+  if (query)
+    for (const row of rows) {
+      if (!(row.title + " " + row.project).toLowerCase().includes(query))
+        continue;
+      let r = row;
+      while (r && !matches.has(r.threadId)) {
+        matches.add(r.threadId);
+        r = byId.get(r.parentThreadId);
+      }
+    }
+  const list = $("rows");
+  const shown = new Set();
+  let next = list.firstElementChild;
+  for (const row of rows) {
+    const id = row.threadId;
+    if (
+      query
+        ? !matches.has(id)
+        : row.depth &&
+          (!shown.has(row.parentThreadId) || !expanded.has(row.parentThreadId))
+    )
+      continue;
+    shown.add(id);
+    const hasChildren = branches.has(id) && !query;
+    let view = views.get(id);
+    if (
+      !view ||
+      view.row.depth !== row.depth ||
+      view.row.project !== row.project ||
+      view.row.title !== row.title ||
+      view.thread.hasAttribute("aria-expanded") !== hasChildren
+    ) {
+      if (view) remove(view);
+      view = makeRow(row, hasChildren);
+      views.set(id, view);
+    }
+    view.row = row;
+    view.project.classList.toggle(
+      "inherited",
+      row.depth > 0 &&
+        row.projectId === byId.get(row.parentThreadId)?.projectId,
+    );
+    if (hasChildren)
+      view.thread.setAttribute("aria-expanded", String(expanded.has(id)));
+    draw(view);
+    if (view.element !== next)
+      list.insertBefore(view.element, next?.isConnected ? next : null);
+    next = view.element.nextElementSibling;
+    observer.observe(view.element);
+  }
+  for (const [id, view] of views) if (!shown.has(id)) remove(view);
+  function remove(view) {
+    if (view.meter === current) hide();
+    observer.unobserve(view.element);
+    visible.delete(view.row.threadId);
+    views.delete(view.row.threadId);
+    if (view.element === next) next = view.element.nextElementSibling;
+    view.element.remove();
+  }
+  $("expand").textContent = [...branches].every((id) => expanded.has(id))
+    ? "Collapse all"
+    : "Expand all";
+  $("empty").hidden = shown.size > 0 || state !== "ready";
+  $("empty").textContent = query
+    ? "No matching threads"
+    : "No unsettled threads";
+}
 function auth(yes) {
   $("login").hidden = yes;
-  $("dashboard").hidden = $("logout").hidden = !yes;
+  $("dashboard").hidden = !yes;
   if (!yes) {
+    hide();
     tag = "";
     rows = [];
     visible.clear();
     cache.clear();
+    views.clear();
+    expanded.clear();
     observer.disconnect();
-    details.clear();
     $("rows").replaceChildren();
-    $("project").replaceChildren(new Option("All projects", ""));
     $("search").value = "";
+    $("search").hidden = true;
   }
 }
 async function api(path, body) {
@@ -94,176 +320,9 @@ async function api(path, body) {
   if (path === "threads") tag = res.headers.get("etag") ?? "";
   return data;
 }
-function draw(id) {
-  const box = details.get(id);
-  if (!box) return;
-  const item = cache.get(id),
-    c = item?.context;
-  box.replaceChildren();
-  if (!item) {
-    box.append(el("p", "metrics", "Loading…"));
-    return;
-  }
-  if (!c) {
-    box.append(
-      el(
-        "p",
-        "metrics",
-        item.error
-          ? "Usage temporarily unavailable"
-          : item.incomplete
-            ? "Incomplete history"
-            : "No usage reported",
-      ),
-    );
-    return;
-  }
-  const metrics = el("div", "metrics");
-  const p = c.usedPercentage;
-  metrics.append(
-    el(
-      "span",
-      "value",
-      number(c.usedTokens) +
-        " / " +
-        (c.maxTokens ? number(c.maxTokens) : "Unknown") +
-        " tokens",
-    ),
-    el(
-      "span",
-      "",
-      p == null
-        ? "Unknown limit"
-        : p.toFixed(1) + "% · Remaining tokens " + number(c.remainingTokens),
-    ),
-  );
-  box.append(metrics);
-  if (p != null) {
-    const bar = el("progress", p >= 90 ? "full" : p >= 70 ? "high" : "");
-    bar.max = 100;
-    bar.value = p;
-    bar.setAttribute("aria-label", "Context usage");
-    box.append(bar);
-  }
-  const notes = [
-    item.stale && "Stale",
-    item.incomplete && "Incomplete history",
-    item.usageUpdatedAt && "Reported " + time(item.usageUpdatedAt),
-    c.autoCompactThreshold &&
-      "Auto-compact at " + number(c.autoCompactThreshold),
-  ];
-  box.append(el("div", "more", notes.filter(Boolean).join(" · ")));
-}
-function render() {
-  const query = $("search").value.trim().toLowerCase(),
-    project = $("project").value;
-  const list = rows.filter((r) => !project || r.projectId === project);
-  const byId = new Map(list.map((r) => [r.threadId, r]));
-  const counts = new Map(),
-    matches = new Set();
-  for (const r of list) {
-    if (r.parentThreadId)
-      counts.set(r.parentThreadId, (counts.get(r.parentThreadId) ?? 0) + 1);
-    if (query && (r.project + " " + r.title).toLowerCase().includes(query)) {
-      let cur = r;
-      while (cur && !matches.has(cur.threadId)) {
-        matches.add(cur.threadId);
-        cur = byId.get(cur.parentThreadId);
-      }
-    }
-  }
-  observer.disconnect();
-  visible.clear();
-  details.clear();
-  const groups = new Map(),
-    shown = new Set();
-  const section = $("rows");
-  section.replaceChildren();
-  for (const r of list) {
-    const id = r.threadId,
-      parent = r.parentThreadId;
-    if (
-      query
-        ? !matches.has(id)
-        : r.depth &&
-          byId.has(parent) &&
-          (!shown.has(parent) || !open.has(parent))
-    )
-      continue;
-    shown.add(id);
-    if (!groups.has(r.projectId)) {
-      const group = el("div", "group");
-      groups.set(r.projectId, group);
-      section.append(el("h2", "", r.project), group);
-    }
-    const card = el(
-      "article",
-      r.depth > 1 ? "child deep" : r.depth ? "child" : "",
-    );
-    card.dataset.id = id;
-    const line = el("div", "line"),
-      label = el("div", "label");
-    const title = el("span", "title", r.title);
-    title.title = r.title;
-    label.append(title);
-    if (counts.has(id) && !query) {
-      const btn = el(
-        "button",
-        "toggle",
-        (open.has(id) ? "− " : "+ ") + counts.get(id),
-      );
-      btn.setAttribute("aria-expanded", String(open.has(id)));
-      btn.setAttribute("aria-label", "Child threads of " + r.title);
-      btn.onclick = () => {
-        if (open.has(id)) open.delete(id);
-        else open.add(id);
-        render();
-      };
-      label.append(btn);
-    }
-    line.append(
-      label,
-      el(
-        "span",
-        "badge" + (r.status === "running" ? " live" : ""),
-        (r.settled ? "Settled · " : "") + (labels[r.status] ?? r.status),
-      ),
-    );
-    const info = el("div");
-    details.set(id, info);
-    card.append(line, el("div", "meta", r.provider + " / " + r.model), info);
-    draw(id);
-    groups.get(r.projectId).append(card);
-    observer.observe(card);
-  }
-  if (!shown.size)
-    section.append(
-      el(
-        "p",
-        "meta",
-        state !== "ready"
-          ? "Waiting for T3 to sync…"
-          : query
-            ? "No matching threads"
-            : "No unsettled threads",
-      ),
-    );
-}
-let timer;
 function request() {
   clearTimeout(timer);
-  timer = setTimeout(() => sync(false, false), 130);
-}
-function status() {
-  $("sync").className = state === "ready" && !partial ? "" : "warn";
-  $("sync").textContent = [
-    states[state] ?? state,
-    partial && "Partial list",
-    rows.filter((t) => !t.depth).length + " root threads",
-    rows.length + " threads",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  timer = setTimeout(() => sync(false), 120);
 }
 async function sync(tree = true, refresh = false) {
   if (document.hidden || !$("login").hidden) return;
@@ -276,39 +335,36 @@ async function sync(tree = true, refresh = false) {
   try {
     if (tree) {
       const data = await api("threads");
+      if (!$("login").hidden) return;
+      auth(true);
       if (data) {
         rows = data.threads;
         state = data.state;
         partial = data.partial;
         const ids = new Set(rows.map((r) => r.threadId));
         for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
-        const select = $("project"),
-          prev = select.value;
-        select.replaceChildren(new Option("All projects", ""));
-        for (const [value, name] of new Map(
-          rows.map((r) => [r.projectId, r.project]),
-        ))
-          select.add(new Option(name, value));
-        select.value = Array.from(select.options).some((o) => o.value === prev)
-          ? prev
-          : "";
-        auth(true);
+        for (const id of expanded) if (!ids.has(id)) expanded.delete(id);
         render();
       }
-      auth(true);
-      status();
+      $("sync").textContent =
+        state !== "ready"
+          ? (states[state] ?? state)
+          : partial
+            ? "Syncing…"
+            : "";
     }
     const ids = [...visible];
-    while (ids.length && !document.hidden) {
+    while (ids.length && !document.hidden && $("login").hidden) {
       const batch = ids.splice(0, 32);
-      for (const u of await api("contexts", { ids: batch, refresh })) {
-        cache.set(u.threadId, u);
-        draw(u.threadId);
+      for (const item of await api("contexts", { ids: batch, refresh })) {
+        if (!$("login").hidden) return;
+        cache.set(item.threadId, item);
+        const view = views.get(item.threadId);
+        if (view) draw(view);
       }
     }
   } catch {
     if ($("login").hidden) $("dashboard").hidden = false;
-    $("sync").className = "warn";
     $("sync").textContent = "Connection failed. Retrying…";
   } finally {
     busy = false;
@@ -331,6 +387,11 @@ $("login").onsubmit = async (e) => {
     $("message").textContent = "Check your access key and connection.";
   }
 };
+$("actions").ontoggle = () => {
+  if ($("actions").matches(":popover-open"))
+    place($("actions"), $("more"), true);
+};
+$("actions").onclick = () => $("actions").hidePopover();
 $("logout").onclick = async () => {
   try {
     await api("logout", {});
@@ -338,16 +399,39 @@ $("logout").onclick = async () => {
     auth(false);
   }
 };
-$("refresh").onclick = () => sync(false, true);
+$("refresh").onclick = () => sync(true, true);
+function search(show) {
+  $("search").hidden = !show;
+  if (show) $("search").focus();
+  else {
+    $("search").value = "";
+    render();
+  }
+}
+$("find").onclick = () => search($("search").hidden);
 $("search").oninput = render;
-$("project").onchange = render;
 $("expand").onclick = () => {
-  all = !all;
-  open.clear();
-  if (all) for (const r of rows) open.add(r.threadId);
-  $("expand").textContent = all ? "Collapse all" : "Expand all";
-  render();
+  const ids = parents();
+  const collapse = [...ids].every((id) => expanded.has(id));
+  expanded.clear();
+  if (!collapse) for (const id of ids) expanded.add(id);
+  search(false);
 };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (current) hide();
+    else if (!$("search").hidden) search(false);
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === "f" && !$("dashboard").hidden) {
+    e.preventDefault();
+    search(true);
+  }
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!current?.contains(e.target)) hide();
+});
+window.addEventListener("scroll", hide, { passive: true });
+window.addEventListener("resize", hide);
 document.addEventListener("visibilitychange", () => sync());
 setInterval(() => sync(), 10000);
 sync();

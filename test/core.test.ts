@@ -15,25 +15,6 @@ test("a different event log invalidates the current replay cursor", () => {
   );
 });
 
-test("a list started before family expansion stays partial until the next read", async () => {
-  const u = new Upstream("http://localhost", "unused");
-  u.tree.reset(shell());
-  u.state = "ready";
-  u.window = async (id) => ({
-    projection: projection(id),
-    hasMoreHistory: false,
-    etag: undefined,
-  });
-  const service = new ContextService(u);
-  const first = service.list();
-  u.tree.merge({ snapshotSequence: 2, threads: [thread("child", "main")] });
-  u.partial = false;
-  assert.equal((await first).partial, true);
-  const next = await service.list();
-  assert.equal(next.partial, false);
-  assert.equal(next.total, 2);
-});
-
 test("a running settled child sees new compaction even without a Shell update", async () => {
   const u = new Upstream("http://localhost", "unused");
   u.tree.reset(
@@ -68,6 +49,31 @@ test("a running settled child sees new compaction even without a Shell update", 
   assert.equal((await service.get("child")).context?.usedTokens, 600);
   now = 60000;
   assert.equal((await service.get("child")).context?.usedTokens, 40);
+});
+
+test("sidebar order follows pins and drags, with creation order inside each branch", () => {
+  const tree = new Tree();
+  const older = "2026-12-10T00:00:00Z";
+  tree.reset(
+    shell([
+      { ...thread("a"), createdAt: older, updatedAt: "2026-12-24T00:00:00Z" },
+      { ...thread("first", "a", "a"), createdAt: older },
+      thread("second", "a", "a"),
+      { ...thread("b"), projectId: "other" },
+      { ...thread("manual"), activeOrderKey: "0an" },
+      { ...thread("p"), pinnedAt: at, pinOrderKey: "x" },
+      { ...thread("q"), pinnedAt: at, pinOrderKey: "d" },
+    ]),
+  );
+  const ids = () => tree.rows().map((r) => r.threadId);
+  assert.deepEqual(ids(), ["q", "p", "manual", "b", "a", "second", "first"]);
+  tree.apply({
+    kind: "thread.patched",
+    sequence: 2,
+    threadId: "manual",
+    patch: { activeOrderKey: "n" },
+  });
+  assert.deepEqual(ids(), ["q", "p", "b", "a", "second", "first", "manual"]);
 });
 
 test("all 98 descendants stay visible under eight roots, including 94 settled rows", () => {

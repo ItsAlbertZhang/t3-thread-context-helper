@@ -10,6 +10,7 @@ export function thread(
     projectId: "p",
     status: parentThreadId ? "completed" : "running",
     updatedAt: at,
+    createdAt: at,
     modelSelection: { instanceId: "test", model: "Demo" },
     providerInstanceId: "test",
     settledOverride: parentThreadId ? "settled" : null,

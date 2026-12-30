@@ -61,7 +61,9 @@ Share concurrent reads of the same thread. A partial projection cannot satisfy a
 
 ### Mobile web
 
-Group threads by project and show each root with its descendants. Sort roots by recent activity. Show status, usage, limit, percentage, report time, and an expand button on the first screen. Preserve all descendant nodes and counts. Collapse finished branches by default. Support expanding all threads and searching by title. Include ancestors of matching threads. Distinguish empty results, missing reports, pending reads, stale data, partial failures, and disconnections with cues beyond color.
+A single card follows the standard T3 sidebar order, with pinned threads first, then active threads, then snoozed threads. Active threads use a manual sort key or one derived from creation and reopening times. Indent descendants under their parents and sort siblings newest first by creation time. Subtrees start collapsed. Click the left side of a row to expand it.
+
+Each row shows the project name, disclosure arrow, thread title, progress bar, and usage from left to right. Omit repeated project names for children in the same project. The bar’s width depends only on the layout width. Truncate long text. Show a tooltip on hover only over the bar and the area to its right. The same area supports keyboard focus and touch. The bottom menu lets users search, refresh, expand or collapse all threads, and sign out.
 
 - `GET /api/threads` returns the compact tree and sync status. A version check allows the browser to reuse unchanged results. The browser caches usage for visible rows separately.
 - `POST /api/contexts` accepts a bounded batch of thread IDs for a read-only query and returns individual results. The page requests only visible rows and pauses refreshes when hidden.
@@ -69,12 +71,11 @@ Group threads by project and show each root with its descendants. Sort roots by 
 
 ### MCP for agents
 
-- `get_thread_context(threadId, refresh?)` looks up one thread, including threads outside the default tree.
-- `list_thread_contexts(projectId?, cursor?, limit?)` paginates in tree order. Keep each thread’s parent ID, depth, and status. Fetch usage one page at a time and skip unrelated projects when a filter is set.
+The only tool is `get_thread_context(threadId)`. It can query threads outside the default tree by ID. An agent can use `currentThreadId` from T3’s built-in `t3_thread_list` to query its own thread. The shared HTTP service does not infer caller identity.
 
-The shared MCP server cannot reliably identify a caller from its process environment. Agents can pass the `currentThreadId` from T3’s built-in `t3_thread_list` to the single-thread tool. Never guess based on recent activity. Require an explicit thread ID.
+Every call checks the window with T3 regardless of the web cache’s refresh schedule. Concurrent requests for the same thread can share a window check in progress. If a partial projection is already in progress, wait for it to finish before checking the window. Reuse the corresponding result when T3 confirms an unchanged window with HTTP 304.
 
-Results include the thread ID, provider, model, status, and a `context` object containing `usedTokens`, `maxTokens`, `remainingTokens`, `usedPercentage`, and `autoCompactThreshold`. Include `source`, `usageUpdatedAt`, `checkedAt`, `stale`, and an optional error type. Omit conversation text and raw projections.
+A successful response contains only `used`, `max`, `remaining`, and `percent`, with `null` for unknown values and percentages rounded to one decimal place. Incomplete history adds `incomplete: true`. On failure, return an MCP tool error with an error code. Never fall back to a stale reading.
 
 ## 6. Acceptance criteria and limitations
 

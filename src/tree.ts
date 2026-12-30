@@ -6,6 +6,12 @@ const shell = z.object({
   projectId: z.string(),
   title: z.string(),
   status: z.string(),
+  createdAt: z.string(),
+  pinnedAt: z.string().nullish(),
+  pinOrderKey: z.string().nullish(),
+  activeOrderKey: z.string().nullish(),
+  unsettledAt: z.string().nullish(),
+  snoozedUntil: z.string().nullish(),
   updatedAt: z.string(),
   providerInstanceId: z.string(),
   modelSelection: z.object({ model: z.string() }),
@@ -59,6 +65,44 @@ export function entry(r: Shell) {
 }
 export const running = (status: string) =>
   ["preparing", "starting", "running", "queued"].includes(status);
+
+// T3 interleaves dragged rows and untouched rows using the same lexical keys.
+// Untouched keys encode an inverted timestamp in ten base-26 letters.
+function activeKey(thread: Shell) {
+  if (thread.activeOrderKey != null) return thread.activeOrderKey;
+  const stamp = Math.max(
+    Date.parse(thread.createdAt),
+    Date.parse(thread.unsettledAt ?? "") || 0,
+  );
+  let value = 26 ** 10 - 1 - stamp;
+  let suffix = "n";
+  for (let i = 0; i < 10; i++) {
+    suffix = String.fromCharCode(97 + (value % 26)) + suffix;
+    value = Math.floor(value / 26);
+  }
+  return "0" + suffix;
+}
+function newest(a: Shell, b: Shell) {
+  return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+}
+function sidebarOrder(roots: Shell[], now: number) {
+  const rank = roots.map((row) => {
+    const wake = Date.parse(row.snoozedUntil ?? "");
+    if (wake > now) return { row, section: 3, key: "", time: wake };
+    if (row.pinnedAt)
+      return row.pinOrderKey != null
+        ? { row, section: 0, key: row.pinOrderKey, time: 0 }
+        : { row, section: 1, key: "", time: -Date.parse(row.createdAt) };
+    return { row, section: 2, key: activeKey(row), time: 0 };
+  });
+  return rank.sort(
+    (a, b) =>
+      a.section - b.section ||
+      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) ||
+      a.time - b.time ||
+      a.row.id.localeCompare(b.row.id),
+  );
+}
 export type Row = {
   threadId: string;
   projectId: string;
@@ -76,14 +120,20 @@ export class Tree {
   threads = new Map<string, Shell>();
   projects = new Map<string, string>();
   versions = new Map<string, number>();
-  revision = 0;
   generation = 0;
   cursor = 0;
   log?: string;
   identities?: string;
   private cached?: Row[];
+  private nextWake = Infinity;
+  private version = 0;
+  get revision() {
+    if (Date.now() >= this.nextWake) this.changed();
+    return this.version;
+  }
   private changed() {
-    this.revision++;
+    this.nextWake = Infinity;
+    this.version++;
     this.cached = undefined;
   }
   reset(data: unknown) {
@@ -169,6 +219,8 @@ export class Tree {
     return representatives;
   }
   rows(): Row[] {
+    const now = Date.now();
+    if (now >= this.nextWake) this.changed();
     if (this.cached) return this.cached;
     const children = new Map<string, Shell[]>();
     const roots: Shell[] = [];
@@ -212,11 +264,13 @@ export class Tree {
         settled: t.settledOverride === "settled",
         updatedAt: t.updatedAt,
       });
-      for (const child of children.get(t.id) ?? []) visit(child, depth + 1);
+      for (const child of children.get(t.id)?.sort(newest) ?? [])
+        visit(child, depth + 1);
     };
-    roots
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .forEach((t) => visit(t, 0));
+    for (const { row, section, time } of sidebarOrder(roots, now)) {
+      if (section === 3) this.nextWake = Math.min(this.nextWake, time);
+      visit(row, 0);
+    }
     this.cached = output;
     return output;
   }

@@ -38,14 +38,27 @@ For mobile access, point a private HTTPS reverse proxy at the loopback address, 
 
 Configure your Streamable HTTP client to use `http://127.0.0.1:4317/mcp`. Set `Authorization: Bearer <MCP_KEY>` in the client’s secure configuration. The helper does not register itself. Share the key only with trusted agents. It grants access to usage across all projects in the environment, including settled threads queried by ID.
 
-- `get_thread_context` takes a required `threadId` and an optional `refresh` flag. An agent can get its own `currentThreadId` from T3’s built-in `t3_thread_list` tool. The shared HTTP server does not infer the caller’s identity.
-- `list_thread_contexts` accepts an optional `projectId` filter. The default page size is 12 and the maximum is 32. Pass `nextCursor` back as `cursor` for the next page. The list may change between requests. If `partial: true`, some descendants may be missing. Start again at the first page after the sync finishes.
+The only tool, `get_thread_context`, takes one required argument, `threadId`. To check its own usage, an agent can get `currentThreadId` from T3’s built-in `t3_thread_list` tool. Every call checks the latest window with T3, regardless of the web refresh interval.
+
+A typical response looks like this.
+
+```json
+{"used":280000,"max":828400,"remaining":548400,"percent":33.8}
+```
+
+The first three values are token counts. `percent` is the percentage of the window in use, rounded to at most one decimal place. Unknown values are `null`. If truncated history could affect the result, the response also includes `"incomplete":true`.
+
+On failure, the tool sets `isError: true` and returns only an error code in the body, such as `{"error":"offline"}`. It never returns a stale reading as current.
 
 ## Reading the dashboard
 
-Unsettled root threads include their settled descendants. The expand button shows the number of direct children. T3’s latest usage report or compaction record may lag behind generation. Missing usage appears as unknown. The percentage is unavailable if the limit is unknown. Remaining space reflects the window limit, though automatic compaction can happen sooner.
+Click a thread title or the arrow on the left to expand or collapse its descendants, including settled subagents. To see details, hover over the bar or the value to its right, focus the usage indicator with the keyboard, or tap it on a touchscreen. The **···** menu at the bottom lets you search, refresh, expand or collapse all threads, and sign out.
 
-While the page is visible, it checks the list and visible rows every 10 seconds. Active threads use a smaller query between window checks, so a new compaction may only appear at the next check. Window checks run on demand, normally at 60-second intervals. The interval increases to 30 minutes for settled, inactive threads. Select **Recheck** or pass `refresh: true` to request a check immediately. The dashboard reads a bounded history window. `incomplete` means earlier compaction records may be missing. `stale` means the reading may be out of date.
+Top-level threads use the same pinning and activity sort keys as the standard T3 sidebar. Siblings appear newest first by creation time. The helper omits device-specific views and settings such as the Working section, custom thread groups, filters, and temporary sort orders.
+
+Usage comes from T3’s latest context window report or compaction record and may lag behind generation. A dash (—) means no reading is available. If the window limit is unknown, only the used token count appears. Remaining space is measured against the window limit. Automatic compaction may happen sooner.
+
+While the page is visible, it checks the list and visible rows every 10 seconds. Active threads use a smaller query between window checks, so a new compaction may only appear at the next check. Window checks run on demand, normally at 60-second intervals. The interval increases to 30 minutes for settled, inactive threads. Select **Refresh** to request a check immediately. The dashboard reads a bounded history window. `incomplete` means earlier compaction records may be missing. `stale` means the reading may be out of date.
 
 The helper tries to resume after a disconnect. If authentication fails, check the upstream token and its permissions. If the protocol is incompatible, check your T3 version.
 
