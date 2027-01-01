@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, get, type Server } from "node:http";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocketServer } from "ws";
@@ -25,6 +25,48 @@ async function until(ok: () => boolean) {
   }
   assert.fail("Timed out");
 }
+
+test("only an explicitly configured HTTPS proxy origin can forward requests", async (t) => {
+  const service = new ContextService(new Upstream("http://localhost", "test"));
+  const host = "context.example.com";
+  const origin = "https://" + host;
+  const headers = {
+    Host: host,
+    Origin: origin,
+    "X-Forwarded-Host": host,
+    "X-Forwarded-Proto": "https",
+    "X-Forwarded-For": "192.0.2.1",
+  };
+  const local = createApp(service);
+  const proxy = createApp(service, origin);
+  t.after(() => {
+    local.close();
+    proxy.close();
+  });
+  const status = (base: string, changes: Record<string, string> = {}) =>
+    new Promise((resolve, reject) => {
+      get(
+        base + "/api/health",
+        { headers: { ...headers, ...changes } },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        },
+      ).on("error", reject);
+    });
+  assert.equal(await status(await listen(local)), 403);
+  const base = await listen(proxy);
+  assert.equal(await status(base), 200);
+  assert.equal(
+    await status(base, { Origin: "https://other.example.com" }),
+    403,
+  );
+  assert.equal(
+    await status(base, { "X-Forwarded-Host": "other.example.com" }),
+    403,
+  );
+  assert.equal(await status(base, { "X-Forwarded-Proto": "http" }), 403);
+});
 
 test("HTTP bootstrap, WS replay and family expansion, real SDK and browser share one upstream", async (t) => {
   let now = Date.now(),

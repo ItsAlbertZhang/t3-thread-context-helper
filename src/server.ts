@@ -77,7 +77,37 @@ async function mcp(
   await server.connect(transport);
   await transport.handleRequest(req, res, data);
 }
-export function createApp(service: ContextService) {
+function allowed(req: IncomingMessage, proxyOrigin?: string) {
+  const { headers, socket } = req;
+  const { host, origin } = headers;
+  if (socket.remoteAddress !== "127.0.0.1" || !host || "forwarded" in headers)
+    return false;
+
+  const forwardedHost = headers["x-forwarded-host"];
+  const proto = headers["x-forwarded-proto"];
+  const client = headers["x-forwarded-for"];
+  if (
+    forwardedHost !== undefined ||
+    proto !== undefined ||
+    client !== undefined
+  ) {
+    // The local proxy enforces authentication. Check the configured origin independently.
+    return (
+      proxyOrigin === "https://" + host &&
+      forwardedHost === host &&
+      proto === "https" &&
+      !!client &&
+      (origin === undefined || origin === proxyOrigin)
+    );
+  }
+  return (
+    (host === "127.0.0.1:" + socket.localPort ||
+      host === "localhost:" + socket.localPort) &&
+    (origin === undefined || origin === "http://" + host)
+  );
+}
+
+export function createApp(service: ContextService, proxyOrigin?: string) {
   const instance = randomBytes(8).toString("hex");
   const assets = new Map(
     ["index.html", "app.js", "app.css"].map((name) => [
@@ -97,18 +127,7 @@ export function createApp(service: ContextService) {
       res.end(JSON.stringify(value));
     };
     try {
-      const port = req.socket.localPort;
-      const host = req.headers.host;
-      if (
-        req.socket.remoteAddress !== "127.0.0.1" ||
-        (host !== "127.0.0.1:" + port && host !== "localhost:" + port) ||
-        (req.headers.origin !== undefined &&
-          req.headers.origin !== "http://" + host) ||
-        "forwarded" in req.headers ||
-        "x-forwarded-for" in req.headers ||
-        "x-forwarded-host" in req.headers
-      )
-        return send(403);
+      if (!allowed(req, proxyOrigin)) return send(403);
       const path = req.url === "/" ? "/index.html" : (req.url ?? "");
       const post = req.method === "POST";
       if (path === "/mcp") {

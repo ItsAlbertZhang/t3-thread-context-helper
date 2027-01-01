@@ -17,10 +17,15 @@ function parseOrigin(value: string) {
   return url;
 }
 const origin = parseOrigin(required("T3_ORIGIN"));
+const proxyOrigin = process.env.PROXY_ORIGIN
+  ? parseOrigin(process.env.PROXY_ORIGIN)
+  : undefined;
+if (proxyOrigin && proxyOrigin.protocol !== "https:")
+  throw new Error("PROXY_ORIGIN requires HTTPS");
 const token = required("T3_TOKEN");
 const port = Number(process.env.PORT ?? 12800);
 const upstream = new Upstream(origin.origin, token);
-const server = createApp(new ContextService(upstream));
+const server = createApp(new ContextService(upstream), proxyOrigin?.origin);
 server.listen(port, "127.0.0.1", () => {
   console.log("T3 Context · http://127.0.0.1:" + port);
   void upstream.run();

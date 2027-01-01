@@ -18,6 +18,7 @@ Edit your local `.env` file or set the corresponding environment variables direc
 | T3_ORIGIN | HTTP(S) origin of your T3 server. Include only the scheme, host, and port. Replace the example port with your server’s port. |
 | T3_TOKEN | Bearer token for a regular T3 environment session with `orchestration:read` scope. Enter only the token value. |
 | PORT | Local listening port. Defaults to `12800`. |
+| PROXY_ORIGIN | Optional HTTPS origin for a local reverse proxy, such as `https://context.example.com`. Leave unset for local access only. |
 
 The web and MCP endpoints require no authentication. Only the helper needs a token to connect to T3. Use a regular environment session. External MCP credentials won’t work.
 
@@ -27,9 +28,15 @@ To issue a read-only session, run `t3 auth session issue --scope orchestration:r
 npm start
 ```
 
-Open `http://127.0.0.1:12800/` on the same machine. The helper listens only on the IPv4 loopback address. Both endpoints check the client address, `Host`, and browser `Origin` and reject requests with proxy forwarding headers.
+Open `http://127.0.0.1:12800/` on the same machine. The helper listens only on the IPv4 loopback address. Both endpoints check the client address, `Host`, and browser `Origin`. By default they reject proxy forwarding headers.
 
-**Other users and processes on this machine can also read thread titles, projects, status, and usage.** Do not forward this unauthenticated port to other devices.
+**Other users and processes on this machine can also read thread titles, projects, status, and usage.** Keep the loopback port private.
+
+## Optional reverse proxy
+
+Configure authentication for the entire site, including `/mcp` and `/api/*`, before enabling `PROXY_ORIGIN`. For example, require client certificates at the HTTPS gateway. If a separate gateway connects to the local proxy, restrict that route to the gateway.
+
+Set `PROXY_ORIGIN` to the external HTTPS origin and restart the helper. The local proxy must preserve the external `Host` and browser `Origin`, supply a matching `X-Forwarded-Host`, set `X-Forwarded-Proto` to `https`, and provide `X-Forwarded-For`. Strip untrusted forwarding headers and omit the RFC `Forwarded` header. These checks do not authenticate callers. The proxy is responsible for access control.
 
 ## MCP
 
